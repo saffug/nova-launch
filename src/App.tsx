@@ -79,7 +79,7 @@ export default function App() {
       } catch (e: any) {
         if (e?.code !== 4902) throw e;
         await window.ethereum.request({ method: "wallet_addEthereumChain", params: [{
-          chainId: "0x1653a", chainName: deployment.chain.name,
+          chainId: "0x164ce", chainName: deployment.chain.name,
           nativeCurrency: deployment.chain.nativeCurrency,
           rpcUrls: [...deployment.chain.rpcUrls],
           ...(deployment.chain.blockExplorerUrl ? { blockExplorerUrls: [deployment.chain.blockExplorerUrl] } : {})
