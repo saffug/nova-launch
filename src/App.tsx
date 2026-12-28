@@ -187,11 +187,13 @@ export default function App() {
     const data = encodeFunctionData({ abi: ammoraLaunchPoolV4Abi, functionName: "swapExactInput",
       args: [amountIn, minimum, baseForQuote, result.fill.allowPartialFill, account, deadline] });
     const approvalData = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [curve, amountIn] });
-    const [gas, gasPrice] = await Promise.all([
-      publicClient.estimateGas({ account, to: curve, data }), publicClient.getGasPrice()
+    const [gas, approvalGas, gasPrice] = await Promise.all([
+      publicClient.estimateGas({ account, to: curve, data }),
+      publicClient.estimateGas({ account, to: tokenIn, data: approvalData }),
+      publicClient.getGasPrice()
     ]);
     await publicClient.call({ account, to: curve, data });
-    setMarketState(state); setTradePreview({ block, result, amountIn, minimum, tokenIn, tokenOut, data, approvalData, gas, gasPrice, deadline, decimals });
+    setMarketState(state); setTradePreview({ block, result, amountIn, minimum, tokenIn, tokenOut, data, approvalData, gas, approvalGas, gasPrice, deadline, decimals });
     setPending(null);
     setNotice("Trade quote and swap simulation ready. Review token approval and swap separately.");
   }, [publicClient, account, curve, tradeDirection, tradeAmount, tokenDecimals, configInfo, slippage, snapshot]);
@@ -302,8 +304,8 @@ export default function App() {
             <div className="quote-line"><span>Minimum received</span><b>{fmt(tradePreview.minimum, tradeDirection==="sell" ? 18 : Number(configInfo?.config?.tokenDecimals ?? 9))}</b></div>
             <div className="quote-line"><span>Input token</span><code>{short(tradePreview.tokenIn)}</code></div>
             <div className="quote-line"><span>Quote block</span><b>{tradePreview.block.toString()}</b></div>
-            <div className="quote-line"><span>Estimated swap gas</span><b>{fmt(tradePreview.gas * tradePreview.gasPrice)} ETH</b></div>
-            <p className="warning">Approval is a separate wallet transaction. The swap is rechecked after approval; re-quote if the curve changes.</p>
+            <div className="quote-line"><span>Estimated approval fee</span><b>{fmt(tradePreview.approvalGas * tradePreview.gasPrice)} ETH</b></div><div className="quote-line"><span>Estimated swap fee</span><b>{fmt(tradePreview.gas * tradePreview.gasPrice)} ETH</b></div><div className="quote-line"><span>Combined estimated network fees</span><b>{fmt((tradePreview.approvalGas + tradePreview.gas) * tradePreview.gasPrice)} ETH</b></div>
+            <p className="warning">The figures above are estimates for two separate wallet transactions. Clicking below explicitly requests the exact-input approval first; after it confirms, re-quote the market and separately review the swap before signing it.</p>
             <button className="primary full" onClick={approveAndTrade} disabled={busy}>Review approval, then swap</button>
           </div>}
         </article>
