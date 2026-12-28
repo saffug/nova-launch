@@ -66,8 +66,7 @@ export default function App() {
   const [marketState, setMarketState] = useState<any>(null);
   const [pending, setPending] = useState<Preview | null>(null);
   const [lastHash, setLastHash] = useState("");
-  const [ownerFee, setOwnerFee] = useState<FeeChoice>("1.5");
-  const [customFee, setCustomFee] = useState("1.5");
+  const preferredOwnerFeePercent = 1.5;
   const [graduation, setGraduation] = useState<any>(null);
 
   const connect = useCallback(async () => {
@@ -76,7 +75,7 @@ export default function App() {
     try {
       await window.ethereum.request({ method: "eth_requestAccounts" });
       try {
-        await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x1653a" }] });
+        await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x164ce" }] });
       } catch (e: any) {
         if (e?.code !== 4902) throw e;
         await window.ethereum.request({ method: "wallet_addEthereumChain", params: [{
@@ -261,8 +260,7 @@ export default function App() {
     finally { setBusy(false); }
   }, [wallet, publicClient, account, pending, previewGraduation]);
 
-  const feeDisplay = ownerFee === "custom" ? Number(customFee) : Number(ownerFee);
-  const feeValid = Number.isFinite(feeDisplay) && feeDisplay > 0 && feeDisplay <= 100;
+  const configuredTradeFeePercent = configInfo ? configInfo.config.cliffFeeBps / 100 : null;
   const gasCost = pending ? pending.gas * pending.gasPrice : 0n;
 
   return <div className="shell">
@@ -300,8 +298,8 @@ export default function App() {
           <div className="field-row"><label>Amount<input placeholder="0.0" value={tradeAmount} onChange={e=>setTradeAmount(e.target.value)} inputMode="decimal"/></label><label>Slippage %<select value={slippage} onChange={e=>setSlippage(e.target.value)}><option value="0.5">0.5%</option><option value="1">1%</option><option value="2">2%</option><option value="3">3%</option></select></label></div>
           <button className="primary full" onClick={()=>previewTrade().catch(e=>setNotice(e.message))} disabled={!networkOk||busy}>Get quote & preview <span>↗</span></button>
           {tradePreview && <div className="quote">
-            <div className="quote-line"><span>Expected output</span><b>{fmt(tradePreview.result.quote.amountOut, tradePreview.decimals === 9 ? 18 : 18)} raw units</b></div>
-            <div className="quote-line"><span>Minimum received</span><b>{tradePreview.minimum.toString()} raw units</b></div>
+            <div className="quote-line"><span>Expected output</span><b>{fmt(tradePreview.result.quote.amountOut, tradeDirection==="sell" ? 18 : Number(configInfo?.config?.tokenDecimals ?? 9))} tokens/quote</b></div>
+            <div className="quote-line"><span>Minimum received</span><b>{fmt(tradePreview.minimum, tradeDirection==="sell" ? 18 : Number(configInfo?.config?.tokenDecimals ?? 9))}</b></div>
             <div className="quote-line"><span>Input token</span><code>{short(tradePreview.tokenIn)}</code></div>
             <div className="quote-line"><span>Quote block</span><b>{tradePreview.block.toString()}</b></div>
             <div className="quote-line"><span>Estimated swap gas</span><b>{fmt(tradePreview.gas * tradePreview.gasPrice)} ETH</b></div>
@@ -321,9 +319,7 @@ export default function App() {
         <article className="panel">
           <div className="panel-head"><div><span className="eyebrow">04 / OPERATOR</span><h2>Owner fee preference</h2></div><span className="tag purple">POLICY</span></div>
           <p className="muted">Builder preference only. The immutable on-chain Config remains authoritative; this selector never rewrites its fee schedule.</p>
-          <div className="field"><label>Preferred owner fee<select value={ownerFee} onChange={e=>setOwnerFee(e.target.value as FeeChoice)}><option value="1">1%</option><option value="1.5">1.5%</option><option value="2">2%</option><option value="custom">Custom</option></select></label></div>
-          {ownerFee==="custom" && <div className="field"><label>Custom preference %<input value={customFee} onChange={e=>setCustomFee(e.target.value)} inputMode="decimal"/></label></div>}
-          <div className="fee-note"><b>{feeValid?feeDisplay+"% selected":"Invalid preference"}</b><span>Published Builder presets: 1%, 1.5%, 2%, plus custom subject to program approval.</span><span>Effective trading fee and recipients are read from the selected Config above.</span></div>
+          <div className="fee-note"><b>Preferred owner fee: ${preferredOwnerFeePercent}%</b><span>This is a launchpad preference, not an Ammora protocol fee field. The approved GIWA Config schema does not expose an owner-fee preset selector, so this preference is not added to transaction calldata.</span><span>Supported on-chain fee for the loaded Config: ${configuredTradeFeePercent===null?"Load a Config to inspect":configuredTradeFeePercent+"% initial curve fee"} (cliffFeeBps: ${configInfo?.config?.cliffFeeBps ?? "—"} bps).</span><span>To use different supported launch terms, select another registered Config ID and load it. No unsupported fee is silently applied.</span></div>
         </article>
       </section>
 
