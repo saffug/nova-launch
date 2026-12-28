@@ -199,32 +199,24 @@ export default function App() {
     setNotice("Trade quote and swap simulation ready. Review token approval and swap separately.");
   }, [publicClient, account, curve, tradeDirection, tradeAmount, tokenDecimals, configInfo, slippage, snapshot]);
 
-  const approveAndTrade = useCallback(async () => {
-    if (!wallet || !publicClient || !account || !tradePreview) return;
-    setBusy(true);
-    try {
-      const approvalHash = await wallet.sendTransaction({ account, chain, to: tradePreview.tokenIn, data: tradePreview.approvalData });
-      setLastHash(approvalHash);
-      setNotice(`Approval submitted: ${approvalHash}. Waiting for confirmation…`);
-      const approvalReceipt = await publicClient.waitForTransactionReceipt({ hash: approvalHash });
-      if (approvalReceipt.status !== "success") throw new Error("Token approval reverted.");
-      const [freshBlock, allowance] = await Promise.all([
-        publicClient.getBlockNumber(),
-        publicClient.readContract({ address: tradePreview.tokenIn, abi: erc20Abi, functionName: "allowance", args: [account, curve as Address] })
-      ]);
-      if (allowance < tradePreview.amountIn) throw new Error("Confirmed allowance is below the reviewed input. Re-quote before continuing.");
-      const sdk = new AmmoraV4LaunchCurveClient(publicClient, curve as Address, { launchFactory: launch.factory, feePolicy: launch.feePolicy });
-      const fresh = await sdk.getStateAtBlock(freshBlock);
-      if (fresh.status !== 1) throw new Error("Curve state changed after approval. Re-quote; swap was not sent.");
-      const hash = await wallet.sendTransaction({ account, chain, to: curve as Address, data: tradePreview.data });
-      setLastHash(hash); setNotice(`Swap submitted: ${hash}. Waiting for confirmation…`);
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      if (receipt.status !== "success") throw new Error("Swap reverted.");
-      setNotice(`Swap confirmed in block ${receipt.blockNumber.toString()}.`);
-      setTradePreview(null); setPending(null);
-    } catch (e: any) { setNotice(e?.shortMessage || e?.message || "Trade failed."); }
-    finally { setBusy(false); }
-  }, [wallet, publicClient, account, tradePreview, curve]);
+  const previewApproval = useCallback(() => {
+    if (!tradePreview) return;
+    setPending({
+      title: "Approve exact token input",
+      to: tradePreview.tokenIn,
+      data: tradePreview.approvalData,
+      value: 0n,
+      gas: BigInt(tradePreview.approvalGas),
+      gasPrice: BigInt(tradePreview.gasPrice),
+      kind: "approve",
+      details: [
+        `Token: ${tradePreview.tokenIn}`,
+        `Spender (curve): ${curve}`,
+        `Exact allowance: ${tradePreview.amountIn.toString()} base units`,
+        "This approval does not execute a buy or sell. The swap will require a new quote and a separate review."
+      ]
+    });
+  }, [tradePreview, curve]);
 
   const previewGraduation = useCallback(async () => {
     if (!publicClient || !account || !addressOk(curve)) throw new Error("Enter a valid curve address first.");
@@ -254,11 +246,58 @@ export default function App() {
         const created = parseAmmoraV4LaunchCreatedReceipt(receipt, launch.factory);
         setToken(created.token); setCurve(created.curve);
         setNotice(`Token created: ${created.token}. Bonding curve: ${created.curve}.`);
+        setPending(null);
       } else if (pending.kind === "graduate") {
         setNotice(`Graduation confirmed in block ${receipt.blockNumber.toString()}. Refresh market status to verify the canonical pool.`);
+        setPending(null);
         await previewGraduation();
+      } else if (pending.kind === "approve") {
+        if (!tradePreview) throw new Error("Approval confirmed, but the trade details are missing. Re-enter the trade and quote again.");
+        const [freshBlock, allowance] = await Promise.all([
+          publicClient.getBlockNumber(),
+          publicClient.readContract({ address: tradePreview.tokenIn, abi: erc20Abi, functionName: "allowance", args: [account, curve as Address] })
+        ]);
+        if (allowance < tradePreview.amountIn) throw new Error("Approval confirmed, but allowance is insufficient. Re-quote before continuing.");
+        const sdk = new AmmoraV4LaunchCurveClient(publicClient, curve as Address, { launchFactory: launch.factory, feePolicy: launch.feePolicy });
+        const freshState = await sdk.getStateAtBlock(freshBlock);
+        if (freshState.status !== 1 || freshState.feePolicy.toLowerCase() !== launch.feePolicy.toLowerCase()
+          || freshState.feePolicyVersion !== AMMORA_FEE_POLICY_VERSION) throw new Error("Curve or fee policy changed after approval. Stop and inspect the market again.");
+        const baseForQuote = tradeDirection === "sell";
+        const freshQuote = await sdk.quoteExactInputAtBlock(tradePreview.amountIn, baseForQuote, freshBlock);
+        const freshFill = classifyAmmoraV4ExactInputFill(freshQuote, baseForQuote);
+        if (freshFill.kind !== "full") throw new Error(`Fresh quote is ${freshFill.kind}; do not swap. Start a new quote.`);
+        const freshMinimum = freshQuote.amountOut * BigInt(10000 - Math.round(Number(slippage) * 100)) / 10000n;
+        if (freshMinimum <= 0n) throw new Error("Fresh minimum output rounds to zero. Start a new quote.");
+        const freshDeadline = BigInt(Math.floor(Date.now() / 1000) + 20 * 60);
+        const freshData = encodeFunctionData({ abi: ammoraLaunchPoolV4Abi, functionName: "swapExactInput",
+          args: [tradePreview.amountIn, freshMinimum, baseForQuote, freshFill.allowPartialFill, account, freshDeadline] });
+        const [freshGas, freshGasPrice] = await Promise.all([
+          publicClient.estimateGas({ account, to: curve as Address, data: freshData }),
+          publicClient.getGasPrice()
+        ]);
+        await publicClient.call({ account, to: curve as Address, data: freshData });
+        setTradePreview({ ...tradePreview, block: freshBlock, quote: freshQuote, fill: freshFill, minimum: freshMinimum, data: freshData, gas: freshGas, gasPrice: freshGasPrice, deadline: freshDeadline });
+        setPending({
+          title: "Swap using refreshed quote",
+          to: curve as Address,
+          data: freshData,
+          value: 0n,
+          gas: freshGas,
+          gasPrice: freshGasPrice,
+          kind: "trade",
+          details: [
+            `Fresh quote block: ${freshBlock.toString()}`,
+            `Input amount: ${tradePreview.amountIn.toString()} base units`,
+            `Minimum output: ${freshMinimum.toString()} base units`,
+            "The approval is confirmed. This is a separate swap transaction and requires your review and signature."
+          ]
+        });
+        setNotice("Approval confirmed. A fresh swap quote is ready. Review the separate swap preview before signing.");
+      } else if (pending.kind === "trade") {
+        setNotice(`Swap confirmed in block ${receipt.blockNumber.toString()}.`);
+        setTradePreview(null);
+        setPending(null);
       }
-      setPending(null);
     } catch (e: any) { setNotice(e?.shortMessage || e?.message || "Transaction failed."); }
     finally { setBusy(false); }
   }, [wallet, publicClient, account, pending, previewGraduation]);
@@ -307,7 +346,7 @@ export default function App() {
             <div className="quote-line"><span>Quote block</span><b>{tradePreview.block.toString()}</b></div>
             <div className="quote-line"><span>Estimated approval fee</span><b>{fmt(BigInt(tradePreview.approvalGas) * BigInt(tradePreview.gasPrice))} ETH</b></div><div className="quote-line"><span>Estimated swap fee</span><b>{fmt(BigInt(tradePreview.gas) * BigInt(tradePreview.gasPrice))} ETH</b></div><div className="quote-line"><span>Combined estimated network fees</span><b>{fmt((BigInt(tradePreview.approvalGas) + BigInt(tradePreview.gas)) * BigInt(tradePreview.gasPrice))} ETH</b></div>
             <p className="warning">The figures above are estimates for two separate wallet transactions. Clicking below explicitly requests the exact-input approval first; after it confirms, re-quote the market and separately review the swap before signing it.</p>
-            <button className="primary full" onClick={approveAndTrade} disabled={busy}>Review approval, then swap</button>
+            <button className="primary full" onClick={previewApproval} disabled={busy}>Review exact approval</button>
           </div>}
         </article>
       </section>
