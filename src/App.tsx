@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AmmoraV4LaunchCurveClient,
+  classifyAmmoraV4ExactInputFill,
   AMMORA_FEE_POLICY_VERSION,
   ammoraLaunchFactoryV4Abi,
   ammoraLaunchPoolV4Abi,
@@ -175,17 +176,17 @@ export default function App() {
     const amountIn = parseUnits(tradeAmount, decimals);
     if (amountIn <= 0n) throw new Error("Enter an amount greater than zero.");
     const baseForQuote = isSell;
-    const result = await sdk.inspectExactInputAtBlock(amountIn, baseForQuote, block);
-    if (result.fill.kind === "terminal-dust") throw new Error("This amount returns zero at the curve boundary. No transaction was prepared.");
-    if (result.wouldLeaveTerminalDust) throw new Error("This buy would leave terminal dust. Try a different amount; no transaction was prepared.");
-    if (result.fill.kind !== "full") throw new Error(`Unexpected fill kind: ${result.fill.kind}. Use a separate graduation-boundary workflow.`);
-    const minimum = result.quote.amountOut * BigInt(10000 - Math.round(Number(slippage) * 100)) / 10000n;
+    const quote = await sdk.quoteExactInputAtBlock(amountIn, baseForQuote, block);
+    const fill = classifyAmmoraV4ExactInputFill(quote, baseForQuote);
+    if (fill.kind === "terminal-dust") throw new Error("This amount returns zero at the curve boundary. No transaction was prepared.");
+    if (fill.kind !== "full") throw new Error(`Unexpected fill kind: ${fill.kind}. Use a separate graduation-boundary workflow.`);
+    const minimum = quote.amountOut * BigInt(10000 - Math.round(Number(slippage) * 100)) / 10000n;
     if (minimum <= 0n) throw new Error("Minimum output rounds to zero.");
     const tokenIn = isSell ? state.baseToken : state.quoteToken;
     const tokenOut = isSell ? state.quoteToken : state.baseToken;
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 20 * 60);
     const data = encodeFunctionData({ abi: ammoraLaunchPoolV4Abi, functionName: "swapExactInput",
-      args: [amountIn, minimum, baseForQuote, result.fill.allowPartialFill, account, deadline] });
+      args: [amountIn, minimum, baseForQuote, fill.allowPartialFill, account, deadline] });
     const approvalData = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [curve, amountIn] });
     const [gas, approvalGas, gasPrice] = await Promise.all([
       publicClient.estimateGas({ account, to: curve, data }),
@@ -193,7 +194,7 @@ export default function App() {
       publicClient.getGasPrice()
     ]);
     await publicClient.call({ account, to: curve, data });
-    setMarketState(state); setTradePreview({ block, result, amountIn, minimum, tokenIn, tokenOut, data, approvalData, gas, approvalGas, gasPrice, deadline, decimals });
+    setMarketState(state); setTradePreview({ block, quote, fill, amountIn, minimum, tokenIn, tokenOut, data, approvalData, gas, approvalGas, gasPrice, deadline, decimals });
     setPending(null);
     setNotice("Trade quote and swap simulation ready. Review token approval and swap separately.");
   }, [publicClient, account, curve, tradeDirection, tradeAmount, tokenDecimals, configInfo, slippage, snapshot]);
@@ -209,7 +210,7 @@ export default function App() {
       if (approvalReceipt.status !== "success") throw new Error("Token approval reverted.");
       const [freshBlock, allowance] = await Promise.all([
         publicClient.getBlockNumber(),
-        publicClient.readContract({ address: tradePreview.tokenIn, abi: erc20Abi, functionName: "allowance", args: [account, curve] })
+        publicClient.readContract({ address: tradePreview.tokenIn, abi: erc20Abi, functionName: "allowance", args: [account, curve as Address] })
       ]);
       if (allowance < tradePreview.amountIn) throw new Error("Confirmed allowance is below the reviewed input. Re-quote before continuing.");
       const sdk = new AmmoraV4LaunchCurveClient(publicClient, curve as Address, { launchFactory: launch.factory, feePolicy: launch.feePolicy });
@@ -300,11 +301,11 @@ export default function App() {
           <div className="field-row"><label>Amount<input placeholder="0.0" value={tradeAmount} onChange={e=>setTradeAmount(e.target.value)} inputMode="decimal"/></label><label>Slippage %<select value={slippage} onChange={e=>setSlippage(e.target.value)}><option value="0.5">0.5%</option><option value="1">1%</option><option value="2">2%</option><option value="3">3%</option></select></label></div>
           <button className="primary full" onClick={()=>previewTrade().catch(e=>setNotice(e.message))} disabled={!networkOk||busy}>Get quote & preview <span>↗</span></button>
           {tradePreview && <div className="quote">
-            <div className="quote-line"><span>Expected output</span><b>{fmt(tradePreview.result.quote.amountOut, tradeDirection==="sell" ? 18 : Number(configInfo?.config?.tokenDecimals ?? 9))} tokens/quote</b></div>
+            <div className="quote-line"><span>Expected output</span><b>{fmt(tradePreview.quote.amountOut, tradeDirection==="sell" ? 18 : Number(configInfo?.config?.tokenDecimals ?? 9))} tokens/quote</b></div>
             <div className="quote-line"><span>Minimum received</span><b>{fmt(tradePreview.minimum, tradeDirection==="sell" ? 18 : Number(configInfo?.config?.tokenDecimals ?? 9))}</b></div>
             <div className="quote-line"><span>Input token</span><code>{short(tradePreview.tokenIn)}</code></div>
             <div className="quote-line"><span>Quote block</span><b>{tradePreview.block.toString()}</b></div>
-            <div className="quote-line"><span>Estimated approval fee</span><b>{fmt(tradePreview.approvalGas * tradePreview.gasPrice)} ETH</b></div><div className="quote-line"><span>Estimated swap fee</span><b>{fmt(tradePreview.gas * tradePreview.gasPrice)} ETH</b></div><div className="quote-line"><span>Combined estimated network fees</span><b>{fmt((tradePreview.approvalGas + tradePreview.gas) * tradePreview.gasPrice)} ETH</b></div>
+            <div className="quote-line"><span>Estimated approval fee</span><b>{fmt(BigInt(tradePreview.approvalGas) * BigInt(tradePreview.gasPrice))} ETH</b></div><div className="quote-line"><span>Estimated swap fee</span><b>{fmt(BigInt(tradePreview.gas) * BigInt(tradePreview.gasPrice))} ETH</b></div><div className="quote-line"><span>Combined estimated network fees</span><b>{fmt((BigInt(tradePreview.approvalGas) + BigInt(tradePreview.gas)) * BigInt(tradePreview.gasPrice))} ETH</b></div>
             <p className="warning">The figures above are estimates for two separate wallet transactions. Clicking below explicitly requests the exact-input approval first; after it confirms, re-quote the market and separately review the swap before signing it.</p>
             <button className="primary full" onClick={approveAndTrade} disabled={busy}>Review approval, then swap</button>
           </div>}
