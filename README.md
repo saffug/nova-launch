@@ -28,7 +28,7 @@ For a clean install, the SDK is pinned exactly in package.json. The requested SD
 4. Enter token name, symbol and metadata URI. Click **Preview token creation**. Review the factory, Config, creation fee and estimated gas. The app simulates the exact transaction.
 5. Only after reviewing, click **I reviewed — request wallet signature**. Confirm in your wallet. The receipt is parsed for the actual token and curve addresses.
 6. Paste a curve address, choose Buy or Sell and enter an amount. Click **Get quote & preview**. The app verifies the curve against the pinned factory and fee policy, quotes at a block, checks terminal-dust conditions, calculates minimum output and simulates the swap.
-7. Review the exact ERC-20 approval and swap. The app first requests an exact-input allowance and waits for its receipt; it then rechecks the curve before asking the wallet to sign the swap. If the state changes, it stops and asks you to quote again.
+7. Review the exact ERC-20 approval and swap. The quote screen shows estimated approval and swap network fees before requesting an exact-input approval. After approval confirms, re-quote the market; the updated quote is then reviewed and simulated separately before the swap signature. If the state changes, stop and quote again.
 8. Click **Refresh status & migration preview** to inspect lifecycle status. A status of Ready to migrate creates a separate migration preview. Migration is never bundled into a trade.
 
 ## Safety and scope
@@ -37,7 +37,7 @@ For a clean install, the SDK is pinned exactly in package.json. The requested SD
 - ERC-20 approval is separate and exact-input only. A successful approval is not treated as a successful swap.
 - Quotes and previews are block-scoped. A trade is rechecked after approval; changed state requires a fresh quote.
 - The app never requests or stores a private key.
-- The owner-fee selector is a Builder preference only. It does not rewrite the immutable Config or change protocol/trading fees. The actual fee schedule and recipients are read from the on-chain Config.
+- The preferred 1.5% owner fee is a Builder preference only. The approved GIWA Config schema has no independent owner-fee preset selector, so the app does not insert that preference into calldata. It displays the loaded Config's actual cliff fee and recipients. Select another registered Config to choose different supported on-chain terms; no unsupported preset is invented.
 - Only the GIWA Sepolia auto-route V4 deployment catalog is selected. Do not use this testnet app with real funds.
 - A final bonding-curve buy and migration are distinct operations. This UI previews migration only when the curve reports Ready to migrate; it does not synthesize a final buy.
 - Expected network fee is an estimate. The wallet displays the final transaction request and gas details.
@@ -52,7 +52,7 @@ npm run preview
 
 ## References
 
-- [Ammora launchpad guide](https://docs.ammora.org/guides/launchpad)
+- [Ammora launchpad guide](https://docs.ammora.org/#launchpad-builder)
 - [SDK quickstart](https://docs.ammora.org/guides/sdk-quickstart)
 - [Ammora SDK 0.4.4](https://www.npmjs.com/package/@ammora-protocol/sdk)
 - [GIWA Sepolia faucet](https://faucet.giwa.io)
